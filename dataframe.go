@@ -388,22 +388,24 @@ func dfArg(x any, t reflect.Type) (reflect.Value, error) {
 // nested deeper, is an ArgumentError rather than a stack overflow, which no
 // recover can catch.
 //
-// An Array shared at several places (a = [a, a] repeated) is copied at each, so
-// its size is bounded too: one conversion visits at most dfMaxElems elements.
-func dfValue(x any) (any, error) {
-	budget := dfMaxElems
-	return dfValueAt(x, 0, &budget)
+// An Array shared at several places (a = [a, a] repeated) is converted once and
+// the result reused, so the work follows the distinct Arrays, not the paths to
+// them. A sub-Array met again while it is still being converted is a cycle.
+func dfValue(x any) (any, error) { return dfValueAt(x, 0, dfMemo{}) }
+
+// dfMaxDepth is far deeper than any table and far shallower than the stack.
+const dfMaxDepth = 64
+
+// dfKey is an Array's identity: its first element's address and its length.
+type dfKey struct {
+	first *any
+	n     int
 }
 
-const (
-	// dfMaxDepth is far deeper than any table and far shallower than the stack.
-	dfMaxDepth = 64
-	// dfMaxElems is far more than any table passed as one Array literal, and
-	// about 64 MiB once copied.
-	dfMaxElems = 1 << 22
-)
+// dfMemo maps an Array to its conversion, nil while it is in progress.
+type dfMemo map[dfKey][]any
 
-func dfValueAt(x any, depth int, budget *int) (any, error) {
+func dfValueAt(x any, depth int, memo dfMemo) (any, error) {
 	switch v := x.(type) {
 	case rb.Symbol:
 		return string(v), nil
@@ -411,16 +413,25 @@ func dfValueAt(x any, depth int, budget *int) (any, error) {
 		if depth >= dfMaxDepth {
 			return nil, argError("an Array nested more than %d levels deep (a cycle?)", dfMaxDepth)
 		}
-		if *budget -= len(v); *budget < 0 {
-			return nil, argError("Arrays holding more than %d elements in all (shared sub-Arrays count each time)", dfMaxElems)
-		}
 		out := make([]any, len(v))
+		if len(v) == 0 {
+			return out, nil
+		}
+		k := dfKey{&v[0], len(v)}
+		if done, seen := memo[k]; seen {
+			if done == nil {
+				return nil, argError("an Array containing itself")
+			}
+			return done, nil
+		}
+		memo[k] = nil
 		for i, e := range v {
 			var err error
-			if out[i], err = dfValueAt(e, depth+1, budget); err != nil {
+			if out[i], err = dfValueAt(e, depth+1, memo); err != nil {
 				return nil, err
 			}
 		}
+		memo[k] = out
 		return out, nil
 	case rb.Value:
 		if v.ClassName() == "Time" {
