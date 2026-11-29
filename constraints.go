@@ -150,19 +150,25 @@ func flatFloats(v any, rowLen int) ([]float64, error) {
 		return toFloats(v)
 	}
 	var out []float64
+	var scalars, rows bool // an Array is all numbers or all rows, never both
 	for _, e := range list {
 		if f, err := toFloat(e); err == nil {
+			scalars = true
 			out = append(out, f)
-			continue
+		} else {
+			rows = true
+			row, err := toFloats(e)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, row...)
+			if rowLen > 0 && len(row) != rowLen {
+				return nil, argError("the constraint jac: has a row of %d values, expected %d", len(row), rowLen)
+			}
 		}
-		row, err := toFloats(e)
-		if err != nil {
-			return nil, err
+		if scalars && rows {
+			return nil, argError("a constraint returned an Array mixing numbers and rows: give all numbers or all rows")
 		}
-		if rowLen > 0 && len(row) != rowLen {
-			return nil, argError("the constraint jac: has a row of %d values, expected %d", len(row), rowLen)
-		}
-		out = append(out, row...)
 	}
 	return out, nil
 }
@@ -170,8 +176,9 @@ func flatFloats(v any, rowLen int) ([]float64, error) {
 // maxConstraintCells bounds the Go-side Jacobian buffers of a minimization:
 // the optimizer allocates a row-major m×n block per constraint (and one of
 // the largest m by n), so the sum of m×n over the constraints is what costs
-// memory. 2^26 float64s is 512 MiB.
-const maxConstraintCells = 1 << 26
+// memory. The optimizer holds two such buffers (the Jacobian block and its
+// copy), so 2^25 float64s, 256 MiB each, is about 520 MiB in all.
+const maxConstraintCells = 1 << 25
 
 // checkConstraintCells refuses constraints whose Jacobians would need more
 // than maxConstraintCells values for n variables. Each product is checked by

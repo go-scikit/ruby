@@ -113,6 +113,9 @@ func TestConstraintErrors(t *testing.T) {
 		// A jagged Jacobian is refused row by row.
 		{cons(`{kind: :ineq, m: 2, fun: ->(x) { [x[0], x[0]] }, jac: ->(x) { [[1], [1, 2]] }}`), "ArgumentError", "row of 2 values, expected 1"},
 		{cons(`{kind: :ineq, m: 2, fun: ->(x) { [x[0], x[0]] }, jac: ->(x) { [[1], []] }}`), "ArgumentError", "row of 0 values, expected 1"},
+		// An Array is all numbers or all rows.
+		{cons(`{kind: :ineq, m: 3, fun: ->(x) { [x[0], x[0], x[0]] }, jac: ->(x) { [1, [0], 1] }}`), "ArgumentError", "mixing numbers and rows"},
+		{cons(`{kind: :ineq, m: 3, fun: ->(x) { [x[0], [x[0]], x[0]] }}`), "ArgumentError", "mixing numbers and rows"},
 	} {
 		evalErr(t, in, c.src, c.class, c.msg)
 	}
@@ -140,9 +143,9 @@ func TestConstraintMemoryIsBounded(t *testing.T) {
 	big := `{kind: :ineq, fun: ->(x) { x[0] }, m: 1048576}`
 	for _, c := range []struct{ src, msg string }{
 		// One constraint alone over the limit: n = 4096, m = 2^20 (2^32 values).
-		{"Optimize.minimize(Array.new(4096, 1.0), method: :slsqp, constraints: [" + big + "]) { |x| x[0]**2 }", "over the 67108864-value limit on a Jacobian"},
+		{"Optimize.minimize(Array.new(4096, 1.0), method: :slsqp, constraints: [" + big + "]) { |x| x[0]**2 }", "over the 33554432-value limit on a Jacobian"},
 		// Each under the limit, the sum over: 8 × (2^20 × 16) = 2^27 values.
-		{"Optimize.minimize(Array.new(16, 1.0), method: :slsqp, constraints: Array.new(8) { " + big + " }) { |x| x[0]**2 }", "Jacobian values for 16 variables, over the 67108864-value limit"},
+		{"Optimize.minimize(Array.new(16, 1.0), method: :slsqp, constraints: Array.new(8) { " + big + " }) { |x| x[0]**2 }", "Jacobian values for 16 variables, over the 33554432-value limit"},
 	} {
 		evalErr(t, in, c.src, "ArgumentError", c.msg)
 	}
@@ -150,11 +153,11 @@ func TestConstraintMemoryIsBounded(t *testing.T) {
 
 func TestCheckConstraintCells(t *testing.T) {
 	c := func(m int) optimize.ConstraintSpec { return optimize.Constraint{M: m} }
-	if err := checkConstraintCells([]optimize.ConstraintSpec{c(1 << 20), c(1 << 20), c(1 << 20), c(1 << 20)}, 16); err != nil {
-		t.Errorf("exactly 2^26 values refused: %v", err)
+	if err := checkConstraintCells([]optimize.ConstraintSpec{c(1 << 20), c(1 << 20)}, 16); err != nil {
+		t.Errorf("exactly 2^25 values refused: %v", err)
 	}
-	if err := checkConstraintCells([]optimize.ConstraintSpec{c(1 << 20), c(1 << 20), c(1 << 20), c(1<<20 + 1)}, 16); err == nil {
-		t.Error("2^26 + 16 values accepted")
+	if err := checkConstraintCells([]optimize.ConstraintSpec{c(1 << 20), c(1<<20 + 1)}, 16); err == nil {
+		t.Error("2^25 + 16 values accepted")
 	}
 	if err := checkConstraintCells([]optimize.ConstraintSpec{c(3)}, 0); err != nil {
 		t.Errorf("no variables: %v", err)
