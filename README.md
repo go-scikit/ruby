@@ -169,7 +169,7 @@ parameters as readers.
 
 #### Optimize::Result
 
-`fun` `hess_inv` `hess_inv_array` `inspect` `jac` `message` `nfev` `nhev` `nit` `njev` `status` `success` `to_h` `x` `x_array`
+`fun` `hess_inv` `hess_inv_array` `inspect` `jac` `message` `multipliers` `nfev` `nhev` `nit` `njev` `status` `success` `to_h` `x` `x_array`
 
 #### Optimize::RootResult
 

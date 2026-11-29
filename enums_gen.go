@@ -107,6 +107,10 @@ var enumTable = map[reflect.Type][]enumValue{
 		{"pratt", stats.ZeroPratt},
 		{"zsplit", stats.ZeroZsplit},
 	},
+	reflect.TypeFor[optimize.ConstraintKind](): {
+		{"eq", optimize.Eq},
+		{"ineq", optimize.Ineq},
+	},
 	reflect.TypeFor[optimize.FDMethod](): {
 		{"fd2_point", optimize.FD2Point},
 		{"fd3_point", optimize.FD3Point},
@@ -133,6 +137,7 @@ var enumTable = map[reflect.Type][]enumValue{
 		{"bfgs", optimize.BFGS},
 		{"newton_cg", optimize.NewtonCG},
 		{"lbfgsb", optimize.LBFGSB},
+		{"slsqp", optimize.SLSQP},
 	},
 	reflect.TypeFor[optimize.ScalarMethod](): {
 		{"brent", optimize.Brent},
