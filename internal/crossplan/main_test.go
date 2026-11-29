@@ -50,8 +50,9 @@ func TestMatrixCoversTheOldLoop(t *testing.T) {
 	}
 	have := map[string]bool{}
 	for _, x := range m.Include {
-		for _, tags := range Tags {
-			have[x.Target+" ["+tags+"]"] = true
+		// What the job runs: the flags the matrix entry carries.
+		for _, flag := range strings.Fields(x.TagFlags) {
+			have[x.Target+" ["+strings.TrimPrefix(flag, "-tags=")+"]"] = true
 		}
 	}
 	want := map[string]bool{}

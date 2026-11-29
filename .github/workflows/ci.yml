@@ -14,10 +14,10 @@ permissions:
 #  - every lane runs twice where it matters, on rbgo's default build and on
 #    its rbgo_core build (-tags rbgo_core: the language and the numeric stack,
 #    no gem), which is what a notebook worker and a browser page link;
-#  - the cross-compile lane covers the targets rbgo itself builds for (its
-#    release matrix plus js/wasm), not every GOOS/GOARCH: rbgo's internal/vm
-#    does not compile for plan9, aix, solaris, illumos, the BSDs or 32-bit
-#    targets, so neither can anything that embeds it.
+#  - the cross-compile lane covers every `go tool dist list` target but plan9
+#    (aix, solaris, illumos, the BSDs and 32-bit targets included, since rbgo
+#    v0.8.3; go-embedded-ruby/ruby#832): rbgo's internal/vm does not compile
+#    for plan9, so neither can anything that embeds it.
 jobs:
   test:
     name: test (${{ matrix.os }}, ${{ matrix.tags || 'default' }})
@@ -181,6 +181,7 @@ jobs:
       CGO_ENABLED: "0"
       TARGET_OS: ${{ matrix.goos }}
       TARGET_ARCH: ${{ matrix.goarch }}
+      TAG_FLAGS: ${{ matrix.tagflags }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -193,14 +194,18 @@ jobs:
         shell: bash
         run: |
           fail=0
-          for tags in "" rbgo_core; do
+          # The tag flags come from the plan (internal/crossplan), not from here.
+          pkgs=$(go list -f '{{if ne .Name "main"}}{{.ImportPath}}{{end}}' ./...)
+          test -n "$pkgs" || { echo "::error::go list found no package"; exit 1; }
+          for flag in $TAG_FLAGS; do
             case $TARGET_OS in
-              android|ios) cmd="go build -tags=$tags $(go list -f '{{if ne .Name "main"}}{{.ImportPath}}{{end}}' ./...)" ;;
-              *)           cmd="go vet -tags=$tags ./..." ;;
+              android|ios) cmd="go build $flag $pkgs" ;;
+              *)           cmd="go vet $flag ./..." ;;
             esac
-            echo "$TARGET_OS/$TARGET_ARCH [$tags]"
-            GOOS=$TARGET_OS GOARCH=$TARGET_ARCH $cmd >/dev/null 2>err.txt || { echo "::error::$TARGET_OS/$TARGET_ARCH [$tags]"; cat err.txt; fail=1; }
+            echo "$TARGET_OS/$TARGET_ARCH [$flag]"
+            GOOS=$TARGET_OS GOARCH=$TARGET_ARCH $cmd >/dev/null 2>err.txt || { echo "::error::$TARGET_OS/$TARGET_ARCH [$flag]"; cat err.txt; fail=1; }
           done
+          test -n "$TAG_FLAGS" || { echo "::error::the plan gave no tag flags"; exit 1; }
           exit $fail
 
   cross:

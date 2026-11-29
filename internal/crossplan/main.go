@@ -27,6 +27,10 @@ type Target struct {
 	Target string `json:"target"`
 	GOOS   string `json:"goos"`
 	GOARCH string `json:"goarch"`
+	// TagFlags are the go flags the job runs the target with, one per tag
+	// set, space separated: "-tags= -tags=rbgo_core". The job loops over them,
+	// so the plan, not the YAML, says what is vetted.
+	TagFlags string `json:"tagflags"`
 }
 
 // Plan turns the output of `go tool dist list` into the sorted targets.
@@ -42,7 +46,11 @@ func Plan(distList string) ([]Target, error) {
 			skip = skip || goos == s
 		}
 		if !skip {
-			out = append(out, Target{line, goos, goarch})
+			flags := make([]string, len(Tags))
+			for i, tags := range Tags {
+				flags[i] = "-tags=" + tags
+			}
+			out = append(out, Target{line, goos, goarch, strings.Join(flags, " ")})
 		}
 	}
 	if len(out) == 0 {
