@@ -299,12 +299,12 @@ func plData(v any) (any, error) {
 	return nil, typeError(v, "plot data (an Array of numbers or an NDArray)")
 }
 
-const (
-	// plMaxDepth is far deeper than any plot data and far shallower than the stack.
-	plMaxDepth = 64
-	// plMaxElems is far more than any plot has points (32 MiB of float64).
-	plMaxElems = 1 << 22
-)
+// plMaxDepth is far deeper than any plot data and far shallower than the stack.
+const plMaxDepth = 64
+
+// plMaxElems bounds the numbers one conversion produces (2^25, 256 MiB of
+// float64, a 4096x8192 image). It is a variable so a test can lower it.
+var plMaxElems = 1 << 25
 
 // plNested converts nested Arrays: two levels to a [][]float64, more to an
 // NDArray of their shape. Every level must be rectangular.
