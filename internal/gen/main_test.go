@@ -103,6 +103,50 @@ func TestFailures(t *testing.T) {
 	}
 }
 
+// A kernel is told by its signature, not its name: a scalar named FooTo is
+// still bound, and an in-place kernel is skipped whatever it is called.
+func TestKernelsAreFilteredBySignature(t *testing.T) {
+	dir := t.TempDir()
+	src := `package special
+
+func FooTo(x float64) float64 { return x }
+func ErfTo(dst, x []float64)  {}
+func Plain(dst []float64)     {}
+func NoArgs()                 {}
+func Fixed(d [4]float64)      {}
+func Nested(d [][]float64)    {}
+func Singles(d []float32)     {}
+func Sum(d []float64) float64 { return 0 }
+`
+	if err := os.WriteFile(filepath.Join(dir, "x.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := funcs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"FooTo", "Fixed", "NoArgs", "Nested", "Singles", "Sum"}
+	have := map[string]bool{}
+	for _, n := range got {
+		have[n] = true
+	}
+	for _, n := range want {
+		if !have[n] {
+			t.Errorf("funcs dropped %s", n)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("funcs = %v, want only %v", got, want)
+	}
+	out, err := generateSpecial(func(string) (string, error) { return dir, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"FooTo"`) || strings.Contains(string(out), `"ErfTo"`) {
+		t.Errorf("generated source:\n%s", out)
+	}
+}
+
 func TestWords(t *testing.T) {
 	for in, want := range map[string]string{
 		"TwoSided": "two_sided", "LBFGSB": "lbfgsb", "RK45": "rk45", "GumbelL": "gumbel_l", "NewtonCG": "newton_cg", "DOP853": "dop853",
