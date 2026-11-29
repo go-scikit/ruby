@@ -414,10 +414,10 @@ func dfValueAt(x any, depth int, memo dfMemo) (any, error) {
 			return nil, argError("an Array nested more than %d levels deep (a cycle?)", dfMaxDepth)
 		}
 		out := make([]any, len(v))
-		if len(v) == 0 {
-			return out, nil
+		k := dfKey{n: len(v)} // all empty Arrays are one key: no cycle passes through one
+		if len(v) > 0 {
+			k.first = &v[0]
 		}
-		k := dfKey{&v[0], len(v)}
 		if done, seen := memo[k]; seen {
 			if done == nil {
 				return nil, argError("an Array containing itself")
