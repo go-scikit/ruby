@@ -210,6 +210,11 @@ func minimize(c *rb.Call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if o != nil { // no options at all is a nil *Options
+		if err := checkConstraintCells(o.Constraints, len(x0)); err != nil {
+			return nil, err
+		}
+	}
 	res, err := optimize.Minimize(p, x0, method, o)
 	return finish(g, res, err)
 }
