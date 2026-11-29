@@ -34,9 +34,8 @@ func init() {
 	}
 }
 
-// maxConstraintM bounds m:, which sizes Go-side buffers (m×n for a Jacobian):
-// a Ruby script must not be able to ask for terabytes, nor overflow an int on
-// a 32-bit build.
+// maxConstraintM bounds m: alone; the memory is m×n per constraint, bounded
+// once n is known by checkConstraintCells (maxConstraintCells).
 const maxConstraintM = 1 << 20
 
 // constraintKeys are the keys of a constraint Hash, for the error that names
@@ -60,6 +59,9 @@ func toConstraint(v any) (optimize.ConstraintSpec, error) {
 		}
 		switch normalize(name) {
 		case "kind", "type":
+			if haveKind {
+				return nil, argError("a constraint takes kind: or type:, not both (they are the same key)")
+			}
 			kind, err := convert(e, reflect.TypeFor[optimize.ConstraintKind]())
 			if err != nil {
 				return nil, err
@@ -119,7 +121,11 @@ func constraintCallback(call caller, what string) func(x, out []float64) {
 	return func(x, out []float64) {
 		r, err := call(vec(x))
 		abortOn(err)
-		vals, err := flatFloats(r.Go())
+		rowLen := 0
+		if what == "jac" {
+			rowLen = len(x)
+		}
+		vals, err := flatFloats(r.Go(), rowLen)
 		abortOn(err)
 		if len(vals) != len(out) {
 			abortOn(argError("the constraint %s: returned %d values, expected %d", what, len(vals), len(out)))
@@ -130,20 +136,57 @@ func constraintCallback(call caller, what string) func(x, out []float64) {
 
 // flatFloats reads a number, an Array of numbers or of Arrays (row-major) or
 // an NDArray into one vector.
-func flatFloats(v any) ([]float64, error) {
-	if list, ok := v.([]any); ok {
-		var out []float64
-		for _, e := range list {
-			f, err := flatFloats(e)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, f...)
+//
+// The nesting is bounded by construction, not by a depth counter: a number, a
+// row, or an Array of rows, so a self-containing Array is a TypeError, never
+// a stack overflow. When rowLen > 0 every row of an Array of rows must have
+// exactly rowLen values (a Jacobian row has n).
+func flatFloats(v any, rowLen int) ([]float64, error) {
+	list, ok := v.([]any)
+	if !ok {
+		if f, err := toFloat(v); err == nil {
+			return []float64{f}, nil
 		}
-		return out, nil
+		return toFloats(v)
 	}
-	if f, err := toFloat(v); err == nil {
-		return []float64{f}, nil
+	var out []float64
+	for _, e := range list {
+		if f, err := toFloat(e); err == nil {
+			out = append(out, f)
+			continue
+		}
+		row, err := toFloats(e)
+		if err != nil {
+			return nil, err
+		}
+		if rowLen > 0 && len(row) != rowLen {
+			return nil, argError("the constraint jac: has a row of %d values, expected %d", len(row), rowLen)
+		}
+		out = append(out, row...)
 	}
-	return toFloats(v)
+	return out, nil
+}
+
+// maxConstraintCells bounds the Go-side Jacobian buffers of a minimization:
+// the optimizer allocates a row-major m×n block per constraint (and one of
+// the largest m by n), so the sum of m×n over the constraints is what costs
+// memory. 2^26 float64s is 512 MiB.
+const maxConstraintCells = 1 << 26
+
+// checkConstraintCells refuses constraints whose Jacobians would need more
+// than maxConstraintCells values for n variables. Each product is checked by
+// division before it is formed, so nothing overflows, 32-bit builds included.
+func checkConstraintCells(specs []optimize.ConstraintSpec, n int) error {
+	total := 0
+	for _, s := range specs {
+		m := s.(optimize.Constraint).M // toConstraint builds only Constraints
+		if n > 0 && m > maxConstraintCells/n {
+			return argError("constraint m: %d with %d variables is over the %d-value limit on a Jacobian", m, n, maxConstraintCells)
+		}
+		total += m * n // m*n <= 2^26, and total stays <= 2^26 after the check below
+		if total > maxConstraintCells {
+			return argError("the constraints need %d Jacobian values for %d variables, over the %d-value limit", total, n, maxConstraintCells)
+		}
+	}
+	return nil
 }

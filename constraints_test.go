@@ -106,7 +106,57 @@ func TestConstraintErrors(t *testing.T) {
 		{cons(`{kind: :eq, fun: ->(x) { raise "boom" }}`), "RuntimeError", "boom"},
 		{cons(`{kind: :eq, fun: ->(x) { x[0] }, jac: ->(x) { [1, 2] }}`), "ArgumentError", "jac: returned 2 values, expected 1"},
 		{"Optimize.minimize([1.0], method: :slsqp, constraints: 3" + obj, "TypeError", "Array"},
+		// kind: and type: are one key: giving both is refused whatever the
+		// Hash's iteration order.
+		{cons(`{kind: :eq, type: :ineq, fun: ->(x) { x[0] }}`), "ArgumentError", "not both"},
+		{cons(`{type: :eq, kind: :eq, fun: ->(x) { x[0] }}`), "ArgumentError", "not both"},
+		// A jagged Jacobian is refused row by row.
+		{cons(`{kind: :ineq, m: 2, fun: ->(x) { [x[0], x[0]] }, jac: ->(x) { [[1], [1, 2]] }}`), "ArgumentError", "row of 2 values, expected 1"},
+		{cons(`{kind: :ineq, m: 2, fun: ->(x) { [x[0], x[0]] }, jac: ->(x) { [[1], []] }}`), "ArgumentError", "row of 0 values, expected 1"},
 	} {
 		evalErr(t, in, c.src, c.class, c.msg)
+	}
+}
+
+// A self-containing Array, or one nested deeper than a Jacobian goes, is a
+// TypeError: flatFloats has no recursion to overflow the stack with.
+func TestConstraintNestingIsRefused(t *testing.T) {
+	in := newInterp(t)
+	const cyc = "->(x) { a = []; a << a; a }"
+	for _, src := range []string{
+		"Optimize.minimize([1.0], method: :slsqp, constraints: [{kind: :eq, fun: " + cyc + "}]) { |x| x[0]**2 }",
+		"Optimize.minimize([1.0], method: :slsqp, constraints: [{kind: :eq, fun: ->(x) { x[0] }, jac: " + cyc + "}]) { |x| x[0]**2 }",
+		"Optimize.minimize([1.0], method: :slsqp, constraints: [{kind: :eq, fun: ->(x) { [[[1.0]]] }}]) { |x| x[0]**2 }",
+	} {
+		evalErr(t, in, src, "TypeError", "Float")
+	}
+}
+
+// The memory a constraint set may ask for is bounded by the sum of m×n, not by
+// m alone. Every case is refused before anything is allocated, so none needs
+// the memory it names.
+func TestConstraintMemoryIsBounded(t *testing.T) {
+	in := newInterp(t)
+	big := `{kind: :ineq, fun: ->(x) { x[0] }, m: 1048576}`
+	for _, c := range []struct{ src, msg string }{
+		// One constraint alone over the limit: n = 4096, m = 2^20 (2^32 values).
+		{"Optimize.minimize(Array.new(4096, 1.0), method: :slsqp, constraints: [" + big + "]) { |x| x[0]**2 }", "over the 67108864-value limit on a Jacobian"},
+		// Each under the limit, the sum over: 8 × (2^20 × 16) = 2^27 values.
+		{"Optimize.minimize(Array.new(16, 1.0), method: :slsqp, constraints: Array.new(8) { " + big + " }) { |x| x[0]**2 }", "Jacobian values for 16 variables, over the 67108864-value limit"},
+	} {
+		evalErr(t, in, c.src, "ArgumentError", c.msg)
+	}
+}
+
+func TestCheckConstraintCells(t *testing.T) {
+	c := func(m int) optimize.ConstraintSpec { return optimize.Constraint{M: m} }
+	if err := checkConstraintCells([]optimize.ConstraintSpec{c(1 << 20), c(1 << 20), c(1 << 20), c(1 << 20)}, 16); err != nil {
+		t.Errorf("exactly 2^26 values refused: %v", err)
+	}
+	if err := checkConstraintCells([]optimize.ConstraintSpec{c(1 << 20), c(1 << 20), c(1 << 20), c(1<<20 + 1)}, 16); err == nil {
+		t.Error("2^26 + 16 values accepted")
+	}
+	if err := checkConstraintCells([]optimize.ConstraintSpec{c(3)}, 0); err != nil {
+		t.Errorf("no variables: %v", err)
 	}
 }
