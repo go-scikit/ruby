@@ -84,12 +84,15 @@ func run(w, log io.Writer) error {
 // exit is os.Exit, a seam for tests.
 var exit = os.Exit
 
+// stderr is where main reports a failure; a seam for tests.
+var stderr io.Writer = os.Stderr
+
 func main() {
-	out, log := io.Writer(os.Stdout), io.Writer(os.Stderr)
+	out, log := io.Writer(os.Stdout), stderr
 	if p := os.Getenv("GITHUB_OUTPUT"); p != "" {
 		f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "crossplan:", err)
+			fmt.Fprintln(stderr, "crossplan: output:", err)
 			exit(1)
 			return
 		}
@@ -97,7 +100,7 @@ func main() {
 		out, log = f, os.Stdout
 	}
 	if err := run(out, log); err != nil {
-		fmt.Fprintln(os.Stderr, "crossplan:", err)
+		fmt.Fprintln(stderr, "crossplan: plan:", err)
 		exit(1)
 	}
 }

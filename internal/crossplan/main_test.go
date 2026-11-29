@@ -86,7 +86,8 @@ func (failWriter) Write([]byte) (int, error) { return 0, errors.New("disk full")
 func TestRunFailures(t *testing.T) {
 	saved := distList
 	defer func() { distList = saved }()
-	distList = func() (string, error) { return "", errors.New("no go") }
+	// A failing go tool dist list fails run even when it printed a valid list.
+	distList = func() (string, error) { return "linux/amd64", errors.New("no go") }
 	if err := run(&bytes.Buffer{}, &bytes.Buffer{}); err == nil {
 		t.Error("run ignored a failing go tool dist list")
 	}
@@ -102,8 +103,10 @@ func TestRunFailures(t *testing.T) {
 
 func TestMain_(t *testing.T) {
 	code := 0
+	var msg bytes.Buffer
 	exit = func(c int) { code = c }
-	defer func() { exit = os.Exit }()
+	stderr = &msg
+	defer func() { exit, stderr = os.Exit, os.Stderr }()
 	// GITHUB_OUTPUT: the matrix is appended to the file.
 	f := filepath.Join(t.TempDir(), "out")
 	t.Setenv("GITHUB_OUTPUT", f)
@@ -115,9 +118,10 @@ func TestMain_(t *testing.T) {
 	// An unwritable GITHUB_OUTPUT exits 1.
 	t.Setenv("GITHUB_OUTPUT", filepath.Join(t.TempDir(), "missing", "out"))
 	main()
-	if code != 1 {
-		t.Fatalf("code %d", code)
+	if code != 1 || !strings.HasPrefix(msg.String(), "crossplan: output: ") || strings.Count(msg.String(), "\n") != 1 {
+		t.Fatalf("code %d, stderr %q", code, &msg)
 	}
+	msg.Reset()
 	// Without it the matrix goes to stdout; a failing plan exits 1.
 	t.Setenv("GITHUB_OUTPUT", "")
 	code = 0
@@ -125,7 +129,7 @@ func TestMain_(t *testing.T) {
 	defer func() { distList = saved }()
 	distList = func() (string, error) { return "", errors.New("no go") }
 	main()
-	if code != 1 {
-		t.Fatalf("code %d", code)
+	if code != 1 || !strings.HasPrefix(msg.String(), "crossplan: plan: ") {
+		t.Fatalf("code %d, stderr %q", code, &msg)
 	}
 }
