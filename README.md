@@ -62,6 +62,17 @@ One short program per module is in [examples/](examples/); a test runs them all.
   or the Go string value, `method: "L-BFGS-B"`), a bound `[lo, hi]` with `nil`
   for a missing side, a struct a Hash. An unknown keyword is an ArgumentError
   that names the known ones.
+- **Constraints** (`method: :slsqp`) are SciPy's dictionaries, a Hash per block
+  of `optimize.Constraint`: `Optimize.minimize(x0, method: :slsqp, constraints:
+  [{kind: :eq, fun: ->(x) { x[0] + x[1] - 1 }}]) { |x| ... }`. `kind:` (SciPy's
+  `type:`) is `:eq` (`fun(x) = 0`) or `:ineq` (`fun(x) >= 0`); `fun:` is a Proc
+  returning a number or an Array of `m:` values (`m:` defaults to 1: SciPy finds
+  it by calling `fun`, the Go side must be told); `jac:` is an optional Proc
+  returning the `m`×`n` Jacobian as an Array of rows, a flat row-major Array or
+  an NDArray (finite differences when absent). `res.multipliers` holds the
+  Lagrange multipliers, equalities first. A bad `kind:`, a missing `fun:` or
+  `kind:`, or a `fun:` returning the wrong count is an ArgumentError or
+  TypeError, never a panic.
 - **Data** is an Array of numbers or an NDArray (an NDArray goes to the Go
   function as it is: `stats.Data` is `[]float64 | *ndarray.Array`). Elementwise
   methods (`pdf`, `cdf`, `ppf`, … and every real function of Special) take a
