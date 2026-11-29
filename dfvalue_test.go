@@ -21,6 +21,9 @@ str = DataFrame::Series.new(["Lyon", "Rome"])`)
 	eval(t, in, `deep2 = [deep]`)
 	evalErr(t, in, `df.loc(deep..deep2)`, "ArgumentError", "nested more than 64 levels")
 	evalErr(t, in, `df.loc([1]..deep)`, "ArgumentError", "nested more than 64 levels")
+	// Only the begin is too deep: Arrays of different nesting still compare.
+	eval(t, in, `mk = ->(n) { a = []; n.times { a = [a] }; a }`)
+	evalErr(t, in, `df.loc(mk[70]..mk[60])`, "ArgumentError", "nested more than 64 levels")
 	for _, call := range []string{
 		`DataFrame.new(x: ARG)`,
 		`DataFrame.new("x" => ARG)`,
