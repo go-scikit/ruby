@@ -1,0 +1,118 @@
+package ruby
+
+import (
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"testing"
+)
+
+// dfValue recurses over Arrays: a self-containing one, or one nested too deep,
+// is an ArgumentError from every entry point that reaches it, never a stack
+// overflow (which kills the host, recover or not).
+func TestDataFrameNestedArraysAreRefused(t *testing.T) {
+	in := newInterp(t)
+	eval(t, in, `cyc = []; cyc << cyc
+deep = 0; 70.times { deep = [deep] }
+df = DataFrame.new(x: [1, 2], y: ["a", "b"])
+s = DataFrame::Series.new([1, 2], name: "s")
+str = DataFrame::Series.new(["Lyon", "Rome"])`)
+	// A label Range's ends are values too; Array ends compare in Ruby, so a
+	// too-deep one reaches dfValue (a cyclic one is not built: comparing it
+	// is the interpreter's affair).
+	eval(t, in, `deep2 = [deep]`)
+	evalErr(t, in, `df.loc(deep..deep2)`, "ArgumentError", "nested more than 64 levels")
+	evalErr(t, in, `df.loc([1]..deep)`, "ArgumentError", "nested more than 64 levels")
+	// Only the begin is too deep: Arrays of different nesting still compare.
+	eval(t, in, `mk = ->(n) { a = []; n.times { a = [a] }; a }`)
+	evalErr(t, in, `df.loc(mk[70]..mk[60])`, "ArgumentError", "nested more than 64 levels")
+	for _, call := range []string{
+		`DataFrame.new(x: ARG)`,
+		`DataFrame.new("x" => ARG)`,
+		`DataFrame::Series.new(ARG)`,
+		`DataFrame::Series.new([1, 2], index: ARG)`,
+		`DataFrame::Index.new(ARG)`,
+		`df.fillna(ARG)`,
+		`df.fillna(x: ARG)`,
+		`df.fillna("x" => ARG)`,
+		`df.query("x > 0", v: ARG)`,
+		`df.loc(ARG)`,
+		`df.loc(ARG, ["x"])`,
+		`s.loc(ARG)`,
+		`s.map { ARG }`,
+		`df.apply { ARG }`,
+		`str.isin(ARG)`,
+	} {
+		for arg, msg := range map[string]string{
+			"cyc": "containing itself", "deep": "nested more than 64 levels", "[cyc, 1]": "containing itself",
+		} {
+			src := strings.ReplaceAll(call, "ARG", arg)
+			evalErr(t, in, src, "ArgumentError", msg)
+		}
+	}
+}
+
+// An Array shared at several places is converted once: 21 doublings are 2^21
+// leaves from a few dozen objects, and a call that converts it once per key or
+// row (query keywords, Series#map, DataFrame.new) must stay small however many
+// keys or rows there are. The allocation is measured, whatever the outcome.
+func TestDataFrameSharedArraysAreConvertedOnce(t *testing.T) {
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(1 << 30))
+	in := newInterp(t)
+	eval(t, in, `a = 1; 21.times { a = [a, a] }
+kw = {}; 8.times { |i| kw[:"k#{i}"] = a }
+df = DataFrame.new(x: [1, 2])
+s8 = DataFrame::Series.new((1..8).to_a)`)
+	for _, src := range []string{
+		`DataFrame::Series.new([a])`,
+		`df.query("x > 0", **kw)`,
+		`s8.map { a }`,
+		`DataFrame.new(**kw)`,
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, _ = in.Eval(src, "test.rb", 1) // an error or a value: only the allocation is asserted
+		runtime.ReadMemStats(&after)
+		if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
+			t.Errorf("%s allocated %d MiB, want under 64", src, got>>20)
+		}
+	}
+	// A flat column of ordinary size converts: there is no amplification.
+	eval(t, in, `DataFrame::Series.new((1..4_200_000).to_a)`)
+}
+
+// Sharing is by identity: one conversion for a repeated Array, one result
+// reused, and a cycle (an Array met again while in progress) refused.
+func TestDfValueMemoizesByIdentity(t *testing.T) {
+	inner := []any{1, 2}
+	got, err := dfValue([]any{inner, inner, []any{}, []any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := got.([]any)
+	if &l[0].([]any)[0] != &l[1].([]any)[0] {
+		t.Error("a shared Array was converted twice")
+	}
+	cyc := make([]any, 1)
+	cyc[0] = cyc
+	if _, err := dfValue(cyc); err == nil || !strings.Contains(err.Error(), "containing itself") {
+		t.Errorf("cycle: %v", err)
+	}
+}
+
+// The depth limit is exact: dfMaxDepth levels convert, one more is refused.
+func TestDfValueDepthIsExact(t *testing.T) {
+	nest := func(n int) any {
+		var a any = 1
+		for ; n > 0; n-- {
+			a = []any{a}
+		}
+		return a
+	}
+	if _, err := dfValue(nest(dfMaxDepth)); err != nil {
+		t.Errorf("%d levels: %v", dfMaxDepth, err)
+	}
+	if _, err := dfValue(nest(dfMaxDepth + 1)); err == nil {
+		t.Errorf("%d levels converted", dfMaxDepth+1)
+	}
+}

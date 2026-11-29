@@ -371,7 +371,10 @@ func indexOf(list []string, s string) int {
 // value as dfValue makes it, the others convert as for every binding.
 func dfArg(x any, t reflect.Type) (reflect.Value, error) {
 	if t.Kind() == reflect.Interface {
-		v := dfValue(x)
+		v, err := dfValue(x)
+		if err != nil {
+			return reflect.Value{}, err
+		}
 		return reflect.ValueOf(&v).Elem(), nil
 	}
 	return convert(x, t)
@@ -380,24 +383,64 @@ func dfArg(x any, t reflect.Type) (reflect.Value, error) {
 // dfValue is a Ruby value as go-dataframe takes data and scalars: a Symbol
 // is a string, a Time a time.Time, an Array a []any of such values; the rest
 // (numbers, strings, booleans, nil, NDArrays, Series) is the value itself.
-func dfValue(x any) any {
+//
+// Arrays nest to at most dfMaxDepth levels: a self-containing Array, or one
+// nested deeper, is an ArgumentError rather than a stack overflow, which no
+// recover can catch.
+//
+// An Array shared at several places (a = [a, a] repeated) is converted once and
+// the result reused, so the work follows the distinct Arrays, not the paths to
+// them. A sub-Array met again while it is still being converted is a cycle.
+func dfValue(x any) (any, error) { return dfValueAt(x, 0, dfMemo{}) }
+
+// dfMaxDepth is far deeper than any table and far shallower than the stack.
+const dfMaxDepth = 64
+
+// dfKey is an Array's identity: its first element's address and its length.
+type dfKey struct {
+	first *any
+	n     int
+}
+
+// dfMemo maps an Array to its conversion, nil while it is in progress.
+type dfMemo map[dfKey][]any
+
+func dfValueAt(x any, depth int, memo dfMemo) (any, error) {
 	switch v := x.(type) {
 	case rb.Symbol:
-		return string(v)
+		return string(v), nil
 	case []any:
-		out := make([]any, len(v))
-		for i, e := range v {
-			out[i] = dfValue(e)
+		if depth >= dfMaxDepth {
+			return nil, argError("an Array nested more than %d levels deep (a cycle?)", dfMaxDepth)
 		}
-		return out
+		out := make([]any, len(v))
+		k := dfKey{n: len(v)} // all empty Arrays are one key: no cycle passes through one
+		if len(v) > 0 {
+			k.first = &v[0]
+		}
+		if done, seen := memo[k]; seen {
+			if done == nil {
+				return nil, argError("an Array containing itself")
+			}
+			return done, nil
+		}
+		memo[k] = nil
+		for i, e := range v {
+			var err error
+			if out[i], err = dfValueAt(e, depth+1, memo); err != nil {
+				return nil, err
+			}
+		}
+		memo[k] = out
+		return out, nil
 	case rb.Value:
 		if v.ClassName() == "Time" {
 			s, _ := v.Call("to_i")
 			ns, _ := v.Call("nsec")
-			return time.Unix(s.Go().(int64), ns.Go().(int64)).UTC()
+			return time.Unix(s.Go().(int64), ns.Go().(int64)).UTC(), nil
 		}
 	}
-	return x
+	return x, nil
 }
 
 // results converts what a Go method returned (see out).
@@ -538,7 +581,11 @@ func (e *dfEnv) fromPairs(c *rb.Call) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		cols[i] = dataframe.Col(name, dfValue(p[1]))
+		data, err := dfValue(p[1])
+		if err != nil {
+			return nil, err
+		}
+		cols[i] = dataframe.Col(name, data)
 	}
 	return e.results(reflect.ValueOf(dataframe.New).Call(colValues(cols)))
 }
@@ -984,7 +1031,9 @@ func valueMap(x map[any]any) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		out[s] = dfValue(v)
+		if out[s], err = dfValue(v); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -1017,7 +1066,11 @@ func (e *dfEnv) fillNA(c *rb.Call) (any, error) {
 	if err := plExact(c, 1); err != nil {
 		return nil, err
 	}
-	return frameOf(c).FillNA(dfValue(c.Args[0].Go())), nil
+	v, err := dfValue(c.Args[0].Go())
+	if err != nil {
+		return nil, err
+	}
+	return frameOf(c).FillNA(v), nil
 }
 
 func (e *dfEnv) asType(c *rb.Call) (any, error) {
@@ -1138,7 +1191,10 @@ func exprArgs(c *rb.Call) (string, []map[string]any, error) {
 	if len(c.Kwargs) > 0 {
 		m := map[string]any{}
 		for k, v := range c.Kwargs {
-			m[k] = dfValue(v.Go())
+			var err error
+			if m[k], err = dfValue(v.Go()); err != nil {
+				return "", nil, err
+			}
 		}
 		vars = append(vars, m)
 	}
@@ -1188,7 +1244,11 @@ func selector(x any, positional bool) (dataframe.Selector, error) {
 			}
 			return dataframe.Pos(p.Interface().([]int)...), nil
 		}
-		return dataframe.Labels(dfValue(v).([]any)...), nil
+		labels, err := dfValue(v)
+		if err != nil {
+			return dataframe.Selector{}, err
+		}
+		return dataframe.Labels(labels.([]any)...), nil
 	case int64:
 		if positional {
 			return dataframe.Pos(int(v)), nil
@@ -1201,7 +1261,8 @@ func selector(x any, positional bool) (dataframe.Selector, error) {
 	if positional {
 		return dataframe.Selector{}, typeError(x, "a position, an Array, a Range or a mask")
 	}
-	return dataframe.Labels(dfValue(x)), nil
+	label, _ := dfValue(x) // x is not an Array here (that case returned above): no error
+	return dataframe.Labels(label), nil
 }
 
 // rangeSelector reads a Range: positions (an exclusive or inclusive end, nil
@@ -1215,7 +1276,15 @@ func rangeSelector(r rb.Value, positional bool) (dataframe.Selector, error) {
 		if ex.Go() == true {
 			return dataframe.Selector{}, argError("a label range includes its end: use a..b, not a...b")
 		}
-		return dataframe.LabelRange(dfValue(lo), dfValue(hi)), nil
+		from, err := dfValue(lo)
+		if err != nil {
+			return dataframe.Selector{}, err
+		}
+		to, err := dfValue(hi)
+		if err != nil {
+			return dataframe.Selector{}, err
+		}
+		return dataframe.LabelRange(from, to), nil
 	}
 	start := int64(0)
 	if lo != nil {
@@ -1310,7 +1379,11 @@ func (e *dfEnv) apply(c *rb.Call) (any, error) {
 			blockErr = err
 			return nil
 		}
-		return dfValue(v.Go())
+		out, err := dfValue(v.Go())
+		if err != nil {
+			blockErr = err
+		}
+		return out
 	})
 	if blockErr != nil {
 		return nil, blockErr
@@ -1344,7 +1417,11 @@ func newIndexArg(x any) (*dataframe.Index, error) {
 	if ix, ok := x.(*dataframe.Index); ok {
 		return ix, nil
 	}
-	ix, err := dataframe.NewIndex("", dfValue(x))
+	labels, err := dfValue(x)
+	if err != nil {
+		return nil, err
+	}
+	ix, err := dataframe.NewIndex("", labels)
 	if err != nil {
 		return nil, goError(err)
 	}
@@ -1366,7 +1443,10 @@ func (e *dfEnv) newSeries(c *rb.Call) (any, error) {
 		}
 		name = s
 	}
-	data := dfValue(c.Args[0].Go())
+	data, err := dfValue(c.Args[0].Go())
+	if err != nil {
+		return nil, err
+	}
 	if ixv, ok := c.Kwargs["index"]; ok {
 		ix, err := newIndexArg(ixv.Go())
 		if err != nil {
@@ -1425,7 +1505,11 @@ func (e *dfEnv) seriesMap(c *rb.Call) (any, error) {
 			blockErr = err
 			return nil
 		}
-		return dfValue(v.Go())
+		out, err := dfValue(v.Go())
+		if err != nil {
+			blockErr = err
+		}
+		return out
 	})
 	if blockErr != nil {
 		return nil, blockErr
@@ -1543,7 +1627,11 @@ func (e *dfEnv) newIndex(c *rb.Call) (any, error) {
 		}
 		name = s
 	}
-	return e.result(dataframe.NewIndex(name, dfValue(c.Args[0].Go())))
+	labels, err := dfValue(c.Args[0].Go())
+	if err != nil {
+		return nil, err
+	}
+	return e.result(dataframe.NewIndex(name, labels))
 }
 
 func (e *dfEnv) rangeIndex(c *rb.Call) (any, error) {
