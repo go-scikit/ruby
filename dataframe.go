@@ -387,12 +387,23 @@ func dfArg(x any, t reflect.Type) (reflect.Value, error) {
 // Arrays nest to at most dfMaxDepth levels: a self-containing Array, or one
 // nested deeper, is an ArgumentError rather than a stack overflow, which no
 // recover can catch.
-func dfValue(x any) (any, error) { return dfValueAt(x, 0) }
+//
+// An Array shared at several places (a = [a, a] repeated) is copied at each, so
+// its size is bounded too: one conversion visits at most dfMaxElems elements.
+func dfValue(x any) (any, error) {
+	budget := dfMaxElems
+	return dfValueAt(x, 0, &budget)
+}
 
-// dfMaxDepth is far deeper than any table and far shallower than the stack.
-const dfMaxDepth = 64
+const (
+	// dfMaxDepth is far deeper than any table and far shallower than the stack.
+	dfMaxDepth = 64
+	// dfMaxElems is far more than any table passed as one Array literal, and
+	// about 64 MiB once copied.
+	dfMaxElems = 1 << 22
+)
 
-func dfValueAt(x any, depth int) (any, error) {
+func dfValueAt(x any, depth int, budget *int) (any, error) {
 	switch v := x.(type) {
 	case rb.Symbol:
 		return string(v), nil
@@ -400,10 +411,13 @@ func dfValueAt(x any, depth int) (any, error) {
 		if depth >= dfMaxDepth {
 			return nil, argError("an Array nested more than %d levels deep (a cycle?)", dfMaxDepth)
 		}
+		if *budget -= len(v); *budget < 0 {
+			return nil, argError("Arrays holding more than %d elements in all (shared sub-Arrays count each time)", dfMaxElems)
+		}
 		out := make([]any, len(v))
 		for i, e := range v {
 			var err error
-			if out[i], err = dfValueAt(e, depth+1); err != nil {
+			if out[i], err = dfValueAt(e, depth+1, budget); err != nil {
 				return nil, err
 			}
 		}

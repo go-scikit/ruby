@@ -1,6 +1,8 @@
 package ruby
 
 import (
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 )
@@ -45,5 +47,50 @@ str = DataFrame::Series.new(["Lyon", "Rome"])`)
 			src := strings.ReplaceAll(call, "ARG", arg)
 			evalErr(t, in, src, "ArgumentError", "nested more than 64 levels")
 		}
+	}
+}
+
+// An Array shared at several places is copied at each: 22 doublings are 2^22
+// leaves from a few dozen objects, and the copies of the copies of ... must be
+// refused by the element budget, with the allocation bounded, not performed.
+func TestDataFrameSharedArraysAreBounded(t *testing.T) {
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(1 << 30))
+	in := newInterp(t)
+	eval(t, in, `a = 1; 22.times { a = [a, a] }
+b = 1; 40.times { b = [b, b] }`)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	evalErr(t, in, `DataFrame::Series.new([a])`, "ArgumentError", "elements in all")
+	evalErr(t, in, `DataFrame::Series.new([b])`, "ArgumentError", "elements in all")
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > 256<<20 {
+		t.Fatalf("refusing allocated %d MiB, want under 256", got>>20)
+	}
+	// Just under the budget still converts.
+	eval(t, in, `DataFrame::Series.new((1..4_000_000).to_a)`)
+	evalErr(t, in, `DataFrame::Series.new((1..4_200_000).to_a)`, "ArgumentError", "elements in all")
+}
+
+// The limits are exact: dfMaxDepth levels and dfMaxElems elements convert, one
+// more of either is refused.
+func TestDfValueLimitsAreExact(t *testing.T) {
+	nest := func(n int) any {
+		var a any = 1
+		for ; n > 0; n-- {
+			a = []any{a}
+		}
+		return a
+	}
+	if _, err := dfValue(nest(dfMaxDepth)); err != nil {
+		t.Errorf("%d levels: %v", dfMaxDepth, err)
+	}
+	if _, err := dfValue(nest(dfMaxDepth + 1)); err == nil {
+		t.Errorf("%d levels converted", dfMaxDepth+1)
+	}
+	if _, err := dfValue(make([]any, dfMaxElems)); err != nil {
+		t.Errorf("%d elements: %v", dfMaxElems, err)
+	}
+	if _, err := dfValue(make([]any, dfMaxElems+1)); err == nil {
+		t.Errorf("%d elements converted", dfMaxElems+1)
 	}
 }
