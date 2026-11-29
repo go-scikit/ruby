@@ -146,32 +146,74 @@ jobs:
           GOARCH=386 go test ./...
           GOARCH=386 go test -tags rbgo_core ./...
 
-  cross:
-    name: compile on every target rbgo builds for
+  # The cross-compile lane used to be one job looping ~48 targets x 2 tag sets
+  # serially, 1h20 and more, with no timeout. It is now one job per target:
+  # cross-plan derives the target list from `go tool dist list` (internal/
+  # crossplan, tested: a new Go port is vetted from its first day), cross-target
+  # vets one target with both tag sets, and `cross` aggregates them under the
+  # name this lane has always had.
+  cross-plan:
+    name: cross plan
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27.4'
-      # Since rbgo v0.8.3 that is every `go tool dist list` pair but plan9
-      # (go-embedded-ruby/ruby#832). go vet type-checks every package and its
-      # tests without linking; android and ios link only through cgo, so their
-      # library packages are built instead.
-      - name: go vet for each target, both builds
+      # Since rbgo v0.8.3 the targets are every `go tool dist list` pair but
+      # plan9 (go-embedded-ruby/ruby#832). The step prints every target+tags
+      # pair the jobs below run.
+      - id: plan
+        run: go run ./internal/crossplan
+
+  cross-target:
+    name: cross ${{ matrix.target }}
+    needs: cross-plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.cross-plan.outputs.matrix) }}
+    env:
+      CGO_ENABLED: "0"
+      TARGET_OS: ${{ matrix.goos }}
+      TARGET_ARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.4'
+      # go vet type-checks every package and its tests without linking; android
+      # and ios link only through cgo, so their library packages are built
+      # instead.
+      - name: go vet, both builds
         shell: bash
-        env:
-          CGO_ENABLED: "0"
         run: |
           fail=0
-          for t in $(go tool dist list | grep -v '^plan9/'); do
-            os=${t%/*}; arch=${t#*/}
-            for tags in "" rbgo_core; do
-              case $os in
-                android|ios) cmd="go build -tags=$tags $(go list -f '{{if ne .Name "main"}}{{.ImportPath}}{{end}}' ./...)" ;;
-                *)           cmd="go vet -tags=$tags ./..." ;;
-              esac
-              GOOS=$os GOARCH=$arch $cmd >/dev/null 2>err.txt || { echo "::error::$t [$tags]"; cat err.txt; fail=1; }
-            done
+          for tags in "" rbgo_core; do
+            case $TARGET_OS in
+              android|ios) cmd="go build -tags=$tags $(go list -f '{{if ne .Name "main"}}{{.ImportPath}}{{end}}' ./...)" ;;
+              *)           cmd="go vet -tags=$tags ./..." ;;
+            esac
+            echo "$TARGET_OS/$TARGET_ARCH [$tags]"
+            GOOS=$TARGET_OS GOARCH=$TARGET_ARCH $cmd >/dev/null 2>err.txt || { echo "::error::$TARGET_OS/$TARGET_ARCH [$tags]"; cat err.txt; fail=1; }
           done
           exit $fail
+
+  cross:
+    name: compile on every target rbgo builds for
+    needs: [cross-plan, cross-target]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every target job succeeded
+        env:
+          PLAN: ${{ needs.cross-plan.result }}
+          TARGETS: ${{ needs.cross-target.result }}
+        run: |
+          echo "cross-plan: $PLAN, cross-target: $TARGETS"
+          [ "$PLAN" = success ] && [ "$TARGETS" = success ]
