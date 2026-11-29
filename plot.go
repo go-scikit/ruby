@@ -299,11 +299,22 @@ func plData(v any) (any, error) {
 	return nil, typeError(v, "plot data (an Array of numbers or an NDArray)")
 }
 
+const (
+	// plMaxDepth is far deeper than any plot data and far shallower than the stack.
+	plMaxDepth = 64
+	// plMaxElems is far more than any plot has points (32 MiB of float64).
+	plMaxElems = 1 << 22
+)
+
 // plNested converts nested Arrays: two levels to a [][]float64, more to an
 // NDArray of their shape. Every level must be rectangular.
+//
+// A self-containing Array (a = []; a << a) has no end to its shape, and a
+// shared sub-Array (a = [a, a], repeated) is walked at each place: the depth
+// and the number of values are bounded, an ArgumentError past either.
 func plNested(x []any) (any, error) {
 	var shape []int
-	for e := any(x); ; {
+	for e := any(x); len(shape) <= plMaxDepth; {
 		l, ok := e.([]any)
 		if !ok || len(l) == 0 {
 			break
@@ -311,10 +322,16 @@ func plNested(x []any) (any, error) {
 		shape = append(shape, len(l))
 		e = l[0]
 	}
+	if len(shape) > plMaxDepth {
+		return nil, argError("plot data nested more than %d levels deep (a cycle?)", plMaxDepth)
+	}
 	var flat []float64
 	var walk func(e any, depth int) error
 	walk = func(e any, depth int) error {
 		if depth == len(shape) {
+			if len(flat) >= plMaxElems {
+				return argError("plot data holds more than %d numbers", plMaxElems)
+			}
 			f, err := toFloat(e)
 			flat = append(flat, f)
 			return err
