@@ -1365,10 +1365,12 @@ func (e *dfEnv) apply(c *rb.Call) (any, error) {
 	df := frameOf(c)
 	cols := df.Columns()
 	var blockErr error
+	row := -1
 	s, err := df.Apply(name, func(r dataframe.Row) any {
 		if blockErr != nil {
 			return nil
 		}
+		row++
 		ps := make([]any, len(cols))
 		for i, col := range cols {
 			ps[i] = []any{col, e.outAny(r.Get(col))}
@@ -1379,7 +1381,7 @@ func (e *dfEnv) apply(c *rb.Call) (any, error) {
 			blockErr = err
 			return nil
 		}
-		out, err := dfValue(v.Go())
+		out, err := blockResult(v.Go(), row)
 		if err != nil {
 			blockErr = err
 		}
@@ -1389,6 +1391,17 @@ func (e *dfEnv) apply(c *rb.Call) (any, error) {
 		return nil, blockErr
 	}
 	return e.result(s, err)
+}
+
+// blockResult is what a map/apply block returned for a row, as one cell. A
+// column holds scalars (go-dataframe refuses a []any: "cannot hold"), so an
+// Array is refused here, before dfValue converts it: a block returning an
+// Array per row of a large Series would otherwise build every one first.
+func blockResult(v any, row int) (any, error) {
+	if _, ok := v.([]any); ok {
+		return nil, argError("the block returned an Array for row %d: a column holds scalars", row)
+	}
+	return dfValue(v)
 }
 
 func (e *dfEnv) resample(c *rb.Call) (any, error) {
@@ -1496,16 +1509,18 @@ func (e *dfEnv) seriesMap(c *rb.Call) (any, error) {
 		return nil, err
 	}
 	var blockErr error
+	row := -1
 	s, err := seriesOf(c).Map(func(x any) any {
 		if blockErr != nil {
 			return nil
 		}
+		row++
 		v, err := b.Call(e.outAny(x))
 		if err != nil {
 			blockErr = err
 			return nil
 		}
-		out, err := dfValue(v.Go())
+		out, err := blockResult(v.Go(), row)
 		if err != nil {
 			blockErr = err
 		}

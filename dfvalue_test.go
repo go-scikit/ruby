@@ -39,8 +39,6 @@ str = DataFrame::Series.new(["Lyon", "Rome"])`)
 		`df.loc(ARG)`,
 		`df.loc(ARG, ["x"])`,
 		`s.loc(ARG)`,
-		`s.map { ARG }`,
-		`df.apply { ARG }`,
 		`str.isin(ARG)`,
 	} {
 		for arg, msg := range map[string]string{
@@ -50,6 +48,34 @@ str = DataFrame::Series.new(["Lyon", "Rome"])`)
 			evalErr(t, in, src, "ArgumentError", msg)
 		}
 	}
+}
+
+// A column holds scalars (go-dataframe refuses a []any), so a map/apply block
+// returning an Array is refused at the first row it returns one, naming the
+// row, before any conversion: 200k rows of a big Array stay small, not
+// seconds and GiB.
+func TestMapAndApplyRefuseAnArrayResultBeforeConverting(t *testing.T) {
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(1 << 30))
+	in := newInterp(t)
+	eval(t, in, `cyc = []; cyc << cyc
+deep = 0; 70.times { deep = [deep] }
+b = (1..64).to_a
+big = DataFrame::Series.new((1..200_000).to_a)
+df = DataFrame.new(x: [1, 2], y: [3, 4])
+s = DataFrame::Series.new([1, 2, 3])`)
+	for _, src := range []string{`s.map { cyc }`, `s.map { deep }`, `s.map { [cyc, 1] }`, `s.map { [1] }`, `df.apply { cyc }`, `df.apply { [1] }`} {
+		evalErr(t, in, src, "ArgumentError", "returned an Array for row 0")
+	}
+	evalErr(t, in, `s.map { |x| x == 2 ? [x] : x }`, "ArgumentError", "returned an Array for row 1")
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	evalErr(t, in, `big.map { b }`, "ArgumentError", "returned an Array for row 0")
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > 8<<20 {
+		t.Errorf("refusing allocated %d MiB, want under 8", got>>20)
+	}
+	// Scalar results still map.
+	eval(t, in, `raise "bad" unless s.map { |x| x * 2 }.to_a == [2, 4, 6]`)
 }
 
 // An Array shared at several places is converted once: 21 doublings are 2^21
