@@ -62,7 +62,7 @@ jobs:
         with:
           go-version: '1.27.4'
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+        run: env "$(go -C "${{ github.workspace }}/tools/govulncheck" tool -n golang.org/x/vuln/cmd/govulncheck)" ./...
       - name: Fuzz the binding arguments for 60 s
         run: go test -tags rbgo_core -run '^$' -fuzz FuzzBindingArguments -fuzztime 60s .
 
