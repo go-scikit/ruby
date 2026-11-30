@@ -1381,7 +1381,7 @@ func (e *dfEnv) apply(c *rb.Call) (any, error) {
 			blockErr = err
 			return nil
 		}
-		out, err := blockResult(v.Go(), row)
+		out, err := blockResult(v, row)
 		if err != nil {
 			blockErr = err
 		}
@@ -1394,14 +1394,18 @@ func (e *dfEnv) apply(c *rb.Call) (any, error) {
 }
 
 // blockResult is what a map/apply block returned for a row, as one cell. A
-// column holds scalars (go-dataframe refuses a []any: "cannot hold"), so an
-// Array is refused here, before dfValue converts it: a block returning an
-// Array per row of a large Series would otherwise build every one first.
-func blockResult(v any, row int) (any, error) {
-	if _, ok := v.([]any); ok {
-		return nil, argError("the block returned an Array for row %d: a column holds scalars", row)
+// column holds what go-dataframe's fromValues takes (nil, bool, numbers,
+// string, time.Time); the Ruby classes that become those are allowed, and
+// anything else (Array, Hash, Series, an object) is refused by class, before
+// Go() or dfValue converts it: a block returning a big Array or Hash per row
+// of a large Series would otherwise build every one first.
+func blockResult(v rb.Value, row int) (any, error) {
+	switch cls := v.ClassName(); cls {
+	case "NilClass", "TrueClass", "FalseClass", "Integer", "Float", "Complex", "String", "Symbol", "Time":
+		return dfValue(v.Go())
+	default:
+		return nil, argError("the block returned a %s for row %d: a column holds nil, booleans, numbers, strings, symbols and Times", cls, row)
 	}
-	return dfValue(v)
 }
 
 func (e *dfEnv) resample(c *rb.Call) (any, error) {
@@ -1520,7 +1524,7 @@ func (e *dfEnv) seriesMap(c *rb.Call) (any, error) {
 			blockErr = err
 			return nil
 		}
-		out, err := blockResult(v.Go(), row)
+		out, err := blockResult(v, row)
 		if err != nil {
 			blockErr = err
 		}

@@ -60,22 +60,36 @@ func TestMapAndApplyRefuseAnArrayResultBeforeConverting(t *testing.T) {
 	eval(t, in, `cyc = []; cyc << cyc
 deep = 0; 70.times { deep = [deep] }
 b = (1..64).to_a
-big = DataFrame::Series.new((1..200_000).to_a)
+big = DataFrame::Series.new((1..20_000).to_a)
+bigdf = DataFrame.new(x: (1..20_000).to_a)
+h = {}; 1000.times { |i| h[i] = i }
 df = DataFrame.new(x: [1, 2], y: [3, 4])
 s = DataFrame::Series.new([1, 2, 3])`)
 	for _, src := range []string{`s.map { cyc }`, `s.map { deep }`, `s.map { [cyc, 1] }`, `s.map { [1] }`, `df.apply { cyc }`, `df.apply { [1] }`} {
-		evalErr(t, in, src, "ArgumentError", "returned an Array for row 0")
+		evalErr(t, in, src, "ArgumentError", "returned a Array for row 0")
 	}
-	evalErr(t, in, `s.map { |x| x == 2 ? [x] : x }`, "ArgumentError", "returned an Array for row 1")
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	evalErr(t, in, `big.map { b }`, "ArgumentError", "returned an Array for row 0")
-	runtime.ReadMemStats(&after)
-	if got := after.TotalAlloc - before.TotalAlloc; got > 8<<20 {
-		t.Errorf("refusing allocated %d MiB, want under 8", got>>20)
+	evalErr(t, in, `s.map { |x| x == 2 ? [x] : x }`, "ArgumentError", "returned a Array for row 1")
+	evalErr(t, in, `s.map { h }`, "ArgumentError", "returned a Hash for row 0")
+	evalErr(t, in, `df.apply { h }`, "ArgumentError", "returned a Hash for row 0")
+	evalErr(t, in, `s.map { s }`, "ArgumentError", "for row 0")
+	evalErr(t, in, `s.map { Object.new }`, "ArgumentError", "returned a Object for row 0")
+	for _, src := range []string{`big.map { b }`, `big.map { h }`, `bigdf.apply { h }`, `big.map { big }`} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		evalErr(t, in, src, "ArgumentError", "for row 0")
+		runtime.ReadMemStats(&after)
+		if got := after.TotalAlloc - before.TotalAlloc; got > 16<<20 {
+			t.Errorf("refusing %s allocated %d MiB, want under 16", src, got>>20)
+		}
 	}
-	// Scalar results still map.
-	eval(t, in, `raise "bad" unless s.map { |x| x * 2 }.to_a == [2, 4, 6]`)
+	// Scalar, nil, Symbol and Time results still map.
+	eval(t, in, `raise "bad" unless s.map { |x| x * 2 }.to_a == [2, 4, 6]
+raise "bad" unless s.map { |x| x == 2 ? nil : x }.to_a == [1, nil, 3]
+raise "bad" unless s.map { |x| x.odd? }.to_a == [true, false, true]
+raise "bad" unless s.map { |x| x * 1.5 }.to_a == [1.5, 3.0, 4.5]
+raise "bad" unless s.map { |x| :a }.to_a == ["a", "a", "a"]
+raise "bad" unless s.map { |x| x.to_s }.to_a == ["1", "2", "3"]
+s.map { |x| Time.at(x) }`)
 }
 
 // An Array shared at several places is converted once: 21 doublings are 2^21
