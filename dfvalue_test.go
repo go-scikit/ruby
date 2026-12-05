@@ -66,13 +66,13 @@ h = {}; 1000.times { |i| h[i] = i }
 df = DataFrame.new(x: [1, 2], y: [3, 4])
 s = DataFrame::Series.new([1, 2, 3])`)
 	for _, src := range []string{`s.map { cyc }`, `s.map { deep }`, `s.map { [cyc, 1] }`, `s.map { [1] }`, `df.apply { cyc }`, `df.apply { [1] }`} {
-		evalErr(t, in, src, "ArgumentError", "returned a Array for row 0")
+		evalErr(t, in, src, "ArgumentError", "returned an object of class Array for row 0")
 	}
-	evalErr(t, in, `s.map { |x| x == 2 ? [x] : x }`, "ArgumentError", "returned a Array for row 1")
-	evalErr(t, in, `s.map { h }`, "ArgumentError", "returned a Hash for row 0")
-	evalErr(t, in, `df.apply { h }`, "ArgumentError", "returned a Hash for row 0")
+	evalErr(t, in, `s.map { |x| x == 2 ? [x] : x }`, "ArgumentError", "returned an object of class Array for row 1")
+	evalErr(t, in, `s.map { h }`, "ArgumentError", "returned an object of class Hash for row 0")
+	evalErr(t, in, `df.apply { h }`, "ArgumentError", "returned an object of class Hash for row 0")
 	evalErr(t, in, `s.map { s }`, "ArgumentError", "for row 0")
-	evalErr(t, in, `s.map { Object.new }`, "ArgumentError", "returned a Object for row 0")
+	evalErr(t, in, `s.map { Object.new }`, "ArgumentError", "returned an object of class Object for row 0")
 	for _, src := range []string{`big.map { b }`, `big.map { h }`, `bigdf.apply { h }`, `big.map { big }`} {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)

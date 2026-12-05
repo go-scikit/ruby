@@ -1404,7 +1404,7 @@ func blockResult(v rb.Value, row int) (any, error) {
 	case "NilClass", "TrueClass", "FalseClass", "Integer", "Float", "Complex", "String", "Symbol", "Time":
 		return dfValue(v.Go())
 	default:
-		return nil, argError("the block returned a %s for row %d: a column holds nil, booleans, numbers, strings, symbols and Times", cls, row)
+		return nil, argError("the block returned an object of class %s for row %d: a column holds nil, booleans, numbers, strings, symbols and Times", cls, row)
 	}
 }
 
