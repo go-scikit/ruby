@@ -39,8 +39,6 @@ str = DataFrame::Series.new(["Lyon", "Rome"])`)
 		`df.loc(ARG)`,
 		`df.loc(ARG, ["x"])`,
 		`s.loc(ARG)`,
-		`s.map { ARG }`,
-		`df.apply { ARG }`,
 		`str.isin(ARG)`,
 	} {
 		for arg, msg := range map[string]string{
@@ -50,6 +48,48 @@ str = DataFrame::Series.new(["Lyon", "Rome"])`)
 			evalErr(t, in, src, "ArgumentError", msg)
 		}
 	}
+}
+
+// A column holds scalars (go-dataframe refuses a []any), so a map/apply block
+// returning an Array is refused at the first row it returns one, naming the
+// row, before any conversion: 200k rows of a big Array stay small, not
+// seconds and GiB.
+func TestMapAndApplyRefuseAnArrayResultBeforeConverting(t *testing.T) {
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(1 << 30))
+	in := newInterp(t)
+	eval(t, in, `cyc = []; cyc << cyc
+deep = 0; 70.times { deep = [deep] }
+b = (1..64).to_a
+big = DataFrame::Series.new((1..20_000).to_a)
+bigdf = DataFrame.new(x: (1..20_000).to_a)
+h = {}; 1000.times { |i| h[i] = i }
+df = DataFrame.new(x: [1, 2], y: [3, 4])
+s = DataFrame::Series.new([1, 2, 3])`)
+	for _, src := range []string{`s.map { cyc }`, `s.map { deep }`, `s.map { [cyc, 1] }`, `s.map { [1] }`, `df.apply { cyc }`, `df.apply { [1] }`} {
+		evalErr(t, in, src, "ArgumentError", "returned an object of class Array for row 0")
+	}
+	evalErr(t, in, `s.map { |x| x == 2 ? [x] : x }`, "ArgumentError", "returned an object of class Array for row 1")
+	evalErr(t, in, `s.map { h }`, "ArgumentError", "returned an object of class Hash for row 0")
+	evalErr(t, in, `df.apply { h }`, "ArgumentError", "returned an object of class Hash for row 0")
+	evalErr(t, in, `s.map { s }`, "ArgumentError", "for row 0")
+	evalErr(t, in, `s.map { Object.new }`, "ArgumentError", "returned an object of class Object for row 0")
+	for _, src := range []string{`big.map { b }`, `big.map { h }`, `bigdf.apply { h }`, `big.map { big }`} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		evalErr(t, in, src, "ArgumentError", "for row 0")
+		runtime.ReadMemStats(&after)
+		if got := after.TotalAlloc - before.TotalAlloc; got > 16<<20 {
+			t.Errorf("refusing %s allocated %d MiB, want under 16", src, got>>20)
+		}
+	}
+	// Scalar, nil, Symbol and Time results still map.
+	eval(t, in, `raise "bad" unless s.map { |x| x * 2 }.to_a == [2, 4, 6]
+raise "bad" unless s.map { |x| x == 2 ? nil : x }.to_a == [1, nil, 3]
+raise "bad" unless s.map { |x| x.odd? }.to_a == [true, false, true]
+raise "bad" unless s.map { |x| x * 1.5 }.to_a == [1.5, 3.0, 4.5]
+raise "bad" unless s.map { |x| :a }.to_a == ["a", "a", "a"]
+raise "bad" unless s.map { |x| x.to_s }.to_a == ["1", "2", "3"]
+s.map { |x| Time.at(x) }`)
 }
 
 // An Array shared at several places is converted once: 21 doublings are 2^21
